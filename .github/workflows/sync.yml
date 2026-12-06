@@ -25,19 +25,73 @@ jobs:
       # Step 1: run a standard checkout action
       - name: Checkout target repo
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
-      # Step 2: run the sync action
+      # Step 2: sync upstream changes with plain git
+      #
+      # Replaces aormsby/Fork-Sync-With-Upstream-action@v3.4
+      # (unmaintained, still on the deprecated Node.js 20
+      # runtime) with the equivalent git commands:
+      #
+      #   upstream has no new commits:
+      #     exit cleanly, no commit (same as the action)
+      #
+      #   upstream has new commits:
+      #     merge upstream/main into main and push
+      #     (a merge conflict fails this step, and the
+      #     Sync check step below asks for a manual sync,
+      #     same as before)
+      #
+      #   upstream repository or branch gone:
+      #     PRESERVE MODE: keep this fork exactly as it is
+      #     and finish green; author gone never deletes
+      #     our copy
       - name: Sync upstream changes
         id: sync
-        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4
-        with:
-          upstream_sync_repo: cmliu/epeius
-          upstream_sync_branch: main
-          target_sync_branch: main
-          target_repo_token: ${{ secrets.GITHUB_TOKEN }} # automatically generated, no need to set
+        shell: bash
+        run: |
+          set -e
 
-          # Set test_mode true to run tests instead of the true action!!
-          test_mode: false
+          echo "=== Sync upstream changes ==="
+
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+
+          git remote remove upstream 2>/dev/null || true
+
+          git remote add upstream \
+            https://github.com/cmliu/epeius.git
+
+          if ! git fetch upstream; then
+            echo "Upstream unavailable. Preserving own main."
+            echo "has_new_commits=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git show-ref --verify --quiet \
+              "refs/remotes/upstream/main"; then
+            echo "Upstream main deleted. Preserving own main."
+            echo "has_new_commits=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git checkout main
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "No new commits upstream. Nothing to sync."
+            echo "has_new_commits=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "New upstream commits found. Merging..."
+          echo "has_new_commits=true" >> "$GITHUB_OUTPUT"
+
+          git merge upstream/main --no-edit
+
+          git push origin main
+
+          echo "Sync completed."
 
       # ----------------------------------------------------------
       # 40-day heartbeat
