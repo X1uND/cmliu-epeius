@@ -3,6 +3,10 @@ name: Upstream Sync
 permissions:
   contents: write
 
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
 on:
   schedule:
     - cron: "0 0 * * *" # every day
@@ -14,12 +18,13 @@ jobs:
   sync_latest_from_upstream:
     name: Sync latest commits from upstream repo
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: ${{ github.event.repository.fork }}
 
     steps:
       # Step 1: run a standard checkout action
       - name: Checkout target repo
-        uses: actions/checkout@v3
+        uses: actions/checkout@v5
 
       # Step 2: run the sync action
       - name: Sync upstream changes
@@ -33,6 +38,77 @@ jobs:
 
           # Set test_mode true to run tests instead of the true action!!
           test_mode: false
+
+      # ----------------------------------------------------------
+      # 40-day heartbeat
+      #
+      # This workflow previously had no keep-alive, so GitHub
+      # disabled the schedule after 60 days without repository
+      # activity (upstream is quiet, and the sync action creates
+      # no commit when nothing changed).
+      #
+      # .github/sync-heartbeat stores the last heartbeat time.
+      # At 40+ days, commit a refresh so the 60-day disable
+      # never triggers again. Runs even when the sync step
+      # failed, but never in the middle of a merge conflict.
+      # ----------------------------------------------------------
+      - name: Keep repository active
+        if: always()
+        shell: bash
+        run: |
+          set -e
+
+          echo "=== Check 40-day repository activity ==="
+
+          if [ -f ".git/MERGE_HEAD" ]; then
+            echo "Merge in progress. Skipping heartbeat."
+            exit 0
+          fi
+
+          git config user.name "github-actions"
+          git config user.email "github-actions@github.com"
+
+          HEARTBEAT_FILE=".github/sync-heartbeat"
+
+          mkdir -p .github
+
+          if [ -f "$HEARTBEAT_FILE" ]; then
+            LAST_HEARTBEAT=$(cat "$HEARTBEAT_FILE")
+            LAST_HEARTBEAT_TS=$(
+              date -d "$LAST_HEARTBEAT" +%s 2>/dev/null || echo 0
+            )
+          else
+            LAST_HEARTBEAT_TS=0
+          fi
+
+          NOW_TS=$(date +%s)
+
+          if [ "$LAST_HEARTBEAT_TS" -eq 0 ]; then
+            DAYS=999
+          else
+            DAYS=$(( (NOW_TS - LAST_HEARTBEAT_TS) / 86400 ))
+          fi
+
+          echo "Days since last heartbeat: ${DAYS}"
+
+          if [ "$DAYS" -ge 40 ]; then
+            NOW_UTC=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+            echo "Creating heartbeat: ${NOW_UTC}"
+
+            printf '%s\n' "$NOW_UTC" > "$HEARTBEAT_FILE"
+
+            git add "$HEARTBEAT_FILE"
+
+            git commit \
+              -m "chore: keep repository active"
+
+            git push origin HEAD
+
+            echo "Heartbeat commit created."
+          else
+            echo "No heartbeat required."
+          fi
 
       - name: Sync check
         if: failure()
